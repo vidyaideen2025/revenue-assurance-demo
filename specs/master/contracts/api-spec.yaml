@@ -1,0 +1,312 @@
+openapi: 3.0.3
+info:
+  title: UAE Parking Violations Revenue Assessment API
+  version: 1.0.0
+  description: API for managing parking violation documents, validation, approval, and analytics
+
+servers:
+  - url: http://localhost:8000/api/v1
+    description: Local development
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    Emirate:
+      type: string
+      enum: [ABU_DHABI, DUBAI, SHARJAH, AJMAN, UMM_AL_QUWAIN, RAS_AL_KHAIMAH, FUJAIRAH]
+    
+    UserRole:
+      type: string
+      enum: [ADMIN, OPERATIONS, APPROVER, CXO]
+    
+    ProcessingStatus:
+      type: string
+      enum: [PENDING, PROCESSING, COMPLETED, FAILED]
+    
+    ValidationStatus:
+      type: string
+      enum: [EXTRACTED, VALIDATED, APPROVED, REJECTED]
+
+    User:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        email: {type: string, format: email}
+        full_name: {type: string}
+        role: {$ref: '#/components/schemas/UserRole'}
+        emirates: {type: array, items: {$ref: '#/components/schemas/Emirate'}}
+        is_active: {type: boolean}
+
+    ViolationRecord:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        violation_number: {type: string}
+        emirate: {$ref: '#/components/schemas/Emirate'}
+        violation_date: {type: string, format: date}
+        location: {type: string}
+        vehicle_plate_number: {type: string}
+        fine_amount: {type: number, format: decimal}
+        violator_name: {type: string, nullable: true}
+        extraction_confidence_score: {type: number, minimum: 0, maximum: 1}
+        validation_status: {$ref: '#/components/schemas/ValidationStatus'}
+
+security:
+  - bearerAuth: []
+
+paths:
+  /auth/login:
+    post:
+      summary: User login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: {type: string, format: email}
+                password: {type: string}
+      responses:
+        '200':
+          description: Login successful
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  access_token: {type: string}
+                  token_type: {type: string}
+                  user: {$ref: '#/components/schemas/User'}
+
+  /upload/initiate:
+    post:
+      summary: Initiate document upload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [file_name, file_size, file_type, emirate]
+              properties:
+                file_name: {type: string}
+                file_size: {type: integer}
+                file_type: {type: string, enum: [PDF, CSV, EXCEL]}
+                emirate: {$ref: '#/components/schemas/Emirate'}
+      responses:
+        '201':
+          description: Upload initiated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  upload_id: {type: string, format: uuid}
+                  upload_url: {type: string}
+
+  /upload/{upload_id}/chunk:
+    patch:
+      summary: Upload file chunk
+      parameters:
+        - name: upload_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - name: offset
+          in: header
+          required: true
+          schema: {type: integer}
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}
+      responses:
+        '200': {description: Chunk uploaded}
+
+  /upload/{upload_id}/complete:
+    post:
+      summary: Complete upload and trigger extraction
+      parameters:
+        - name: upload_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Upload complete, extraction started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  document_id: {type: string, format: uuid}
+                  processing_status: {$ref: '#/components/schemas/ProcessingStatus'}
+
+  /violations:
+    get:
+      summary: List violations for validation/approval
+      parameters:
+        - name: emirate
+          in: query
+          schema: {$ref: '#/components/schemas/Emirate'}
+        - name: status
+          in: query
+          schema: {$ref: '#/components/schemas/ValidationStatus'}
+        - name: limit
+          in: query
+          schema: {type: integer, default: 50}
+        - name: offset
+          in: query
+          schema: {type: integer, default: 0}
+      responses:
+        '200':
+          description: List of violations
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/ViolationRecord'}}
+                  total: {type: integer}
+
+  /violations/{id}:
+    get:
+      summary: Get violation details
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ViolationRecord'}
+    
+    patch:
+      summary: Update violation (validation)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                violation_number: {type: string}
+                fine_amount: {type: number}
+                location: {type: string}
+                change_reason: {type: string}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ViolationRecord'}
+
+  /violations/{id}/validate:
+    post:
+      summary: Mark violation as validated
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ViolationRecord'}
+
+  /violations/batch/approve:
+    post:
+      summary: Approve batch of violations
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [violation_ids]
+              properties:
+                violation_ids: {type: array, items: {type: string, format: uuid}}
+                notes: {type: string}
+      responses:
+        '200':
+          description: Batch approved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  approved_count: {type: integer}
+                  batch_id: {type: string, format: uuid}
+
+  /analytics/revenue:
+    get:
+      summary: Get revenue analytics
+      parameters:
+        - name: emirate
+          in: query
+          schema: {$ref: '#/components/schemas/Emirate'}
+        - name: start_date
+          in: query
+          schema: {type: string, format: date}
+        - name: end_date
+          in: query
+          schema: {type: string, format: date}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total_revenue: {type: number}
+                  total_violations: {type: integer}
+                  by_emirate: {type: object}
+                  trend: {type: array}
+
+  /users:
+    get:
+      summary: List users (Admin only)
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/User'}
+    
+    post:
+      summary: Create user (Admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, full_name, role, password, emirates]
+              properties:
+                email: {type: string, format: email}
+                full_name: {type: string}
+                role: {$ref: '#/components/schemas/UserRole'}
+                password: {type: string, minLength: 12}
+                emirates: {type: array, items: {$ref: '#/components/schemas/Emirate'}}
+      responses:
+        '201':
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/User'}
